@@ -1,0 +1,42 @@
+#!/usr/bin/env zsh
+set -euo pipefail
+
+command -v age >/dev/null || {
+  print -ru2 -- 'age is required. Run: brew install age'
+  exit 1
+}
+
+usage="Usage: ${0:t} ENCRYPTED_FILE"
+if [[ ${1-} == --help || ${1-} == -h ]]; then
+  print -r -- "$usage"
+  exit 0
+fi
+if (( $# != 1 )) || [[ $1 == - ]]; then
+  print -ru2 -- "$usage"
+  exit 1
+fi
+if [[ ! -f $1 || ! -r $1 ]]; then
+  print -ru2 -- "Cannot read encrypted file: $1"
+  exit 1
+fi
+identities=()
+for key in "$HOME"/.ssh/*(DN); do
+  [[ -f $key && -r $key ]] || continue
+  header=$(/usr/bin/head -c 64 "$key") || continue
+  case ${header%%$'\n'*} in
+    '-----BEGIN OPENSSH PRIVATE KEY-----'|'-----BEGIN RSA PRIVATE KEY-----'|'-----BEGIN PRIVATE KEY-----') ;;
+    *) continue ;;
+  esac
+
+  # Check whether age can load the key without asking for its passphrase.
+  if age --encrypt --identity "$key" </dev/null >/dev/null 2>&1; then
+    identities+=(--identity "$key")
+  fi
+done
+if (( ${#identities} == 0 )); then
+  print -ru2 -- 'No usable SSH private keys found in ~/.ssh.'
+  exit 1
+fi
+
+age --decrypt "${identities[@]}" -- "${1:a}"
+print

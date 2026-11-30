@@ -1,0 +1,64 @@
+#!/usr/bin/env zsh
+set -euo pipefail
+
+command -v age >/dev/null || {
+  print -ru2 -- 'age is required. Run: brew install age'
+  exit 1
+}
+
+die() {
+  print -ru2 -- "$1"
+  exit 1
+}
+
+if [[ ${1-} == --help || ${1-} == -h ]]; then
+  print -r -- "Usage: ${0:t} (saves <github-username>.<sha256-prefix>.age in the current directory)"
+  exit 0
+fi
+(( $# == 0 )) || die "Usage: ${0:t}"
+
+if ! { exec {tty_fd}<>/dev/tty } 2>/dev/null; then
+  die 'Run this script from an interactive terminal.'
+fi
+
+print -nu "$tty_fd" -- 'GitHub username: '
+IFS= read -ru "$tty_fd" account || exit 1
+account=${account#@}
+login_pattern='^[A-Za-z0-9][A-Za-z0-9-]*$'
+[[ $account =~ $login_pattern ]] || die 'Enter a GitHub username.'
+
+curl_options=(--disable --fail --silent --show-error --max-time 20)
+profile=$(/usr/bin/curl "${curl_options[@]}" "https://api.github.com/users/$account") ||
+  die "Could not fetch the GitHub account @$account."
+login=$(print -r -- "$profile" | /usr/bin/plutil -extract login raw -o - -) ||
+  die 'Could not read the GitHub username.'
+[[ $login =~ $login_pattern && ${login:l} == ${account:l} ]] ||
+  die 'GitHub returned a different username.'
+
+keys=$(/usr/bin/curl "${curl_options[@]}" "https://github.com/$login.keys" |
+  /usr/bin/awk '($1 == "ssh-ed25519" || $1 == "ssh-rsa") && NF >= 2 && !seen[$2]++ { print $1, $2 }') ||
+  die "Could not fetch public SSH keys for @$login."
+[[ -n $keys ]] || die "@$login has no public Ed25519 or RSA SSH keys."
+age --encrypt --recipients-file <(print -r -- "$keys") </dev/null >/dev/null ||
+  die "Could not use the public SSH keys for @$login."
+
+unset password
+if ! IFS= read -rsu "$tty_fd" 'password?Paste password, then press Return: '; then
+  print -u "$tty_fd"
+  exit 1
+fi
+print -u "$tty_fd"
+[[ -n $password ]] || die 'The password is empty.'
+
+tmp=$(/usr/bin/mktemp .biztemp-encrypt.XXXXXXXX) || die 'Could not create a temporary file.'
+trap '/bin/unlink "$tmp"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+print -rn -- "$password" | age --encrypt --armor --recipients-file <(print -r -- "$keys") > "$tmp"
+digest=$(/usr/bin/shasum -a 256 < "$tmp")
+output="$login.${digest[1,8]}.age"
+[[ ! -d $output ]] && /bin/ln -h "$tmp" "$output" ||
+  die "Could not save $output."
+print -u2 -- "\nSaved $output.\nSend it and biztemp-decrypt script to the recipipent with the instruction:\n"
+print -u2 -- "  ./biztemp-decrypt $output\n"
